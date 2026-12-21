@@ -1,6 +1,6 @@
 ---
 name: academic-literature-mining
-description: Mine, screen, acquire, preserve, multimodally index, and query academically valuable scholarly literature with a Rust CLI, budget-model search subagents, NVIDIA Build Nemotron Embed/Rerank VL models, Qdrant vector retrieval, SQLite relational state, and isolated per-paper Compose projects. Includes explicit missing-token onboarding, opt-in ScienceDirect abstract enrichment, opt-in paywalled-journal search with a resumable user-download handoff, and optional DOI-by-DOI Google Scholar library access through an authorized Chrome DevTools MCP session. Use when Codex must build or update one or more citation-complete research corpora without cross-paper data leakage, conduct agent-assisted literature discovery, guide scholarly API or browser setup, preserve authorized or explicitly user-supplied PDFs and authoritative citation metadata, import subagent search results, retrieve or inspect evidence without scanning archive JSON, export CSL JSON/BibTeX/RIS, or audit sources before writing a paper.
+description: Mine, screen, acquire, preserve, multimodally index, and query academically valuable scholarly literature with a Rust CLI, budget-model search subagents, Gemini Embedding 2 and Gemini Decision 2 models, Qdrant vector retrieval, SQLite relational state, and isolated per-paper Compose projects. Includes explicit missing-token onboarding, opt-in ScienceDirect abstract enrichment, opt-in paywalled-journal search with a resumable user-download handoff, and optional DOI-by-DOI Google Scholar library access through an authorized Chrome DevTools MCP session. Use when Codex must build or update one or more citation-complete research corpora without cross-paper data leakage, conduct agent-assisted literature discovery, guide scholarly API or browser setup, preserve authorized or explicitly user-supplied PDFs and authoritative citation metadata, import subagent search results, retrieve or inspect evidence without scanning archive JSON, export CSL JSON/BibTeX/RIS, or audit sources before writing a paper.
 ---
 
 # Academic Literature Mining
@@ -52,19 +52,21 @@ safely.
   controls for the user, and never label that PDF openly licensed.
 - Preserve the original PDF. For each page, extract only its embedded native text
   layer with PDFium and render the complete page to an image. Embed and rerank both
-  as one `text_image` page; when no usable native text exists, fall back to the
-  complete page image. Do not OCR or split a page into semantic text chunks.
-- Do not send an `application/pdf` payload to the NVIDIA Embed or Rerank endpoint;
-  those model APIs accept text and image data URLs, not raw PDF files.
+  as one image-plus-text page; when no usable native text exists, fall back to the
+  complete page image. Do not OCR locally or split a page into semantic text chunks.
+- Keep sending one page of text plus its rendered image rather than an
+  `application/pdf` payload: Gemini Embedding 2 embeds at most six PDF pages per
+  request and works best with one, and the rendered image is the checksummed
+  artifact that embedding, reranking, and human verification share.
 - Use exactly:
-  `nvidia/llama-nemotron-embed-vl-1b-v2` for embeddings and
-  `nvidia/llama-nemotron-rerank-vl-1b-v2` for reranking.
+  `gemini-embedding-2` for embeddings and
+  `gemini-decision-2` for relevance screening and page reranking.
 - Store the canonical citation object, source records, identifiers, license,
   provenance, quality signals, PDF checksum, and page coordinates alongside every
   indexed point.
 - Route every live corpus lookup through
   [references/query-routing.md](references/query-routing.md). Use Qdrant plus
-  Nemotron reranking for semantic evidence and SQLite-backed CLI commands for
+  Gemini Decision reranking for semantic evidence and SQLite-backed CLI commands for
   metadata, provenance, state, and audits. Never search exported or preserved JSON
   files as a substitute.
 - Treat retrieval output as evidence candidates. Re-open the original PDF before
@@ -136,7 +138,7 @@ disabled; do not infer consent from an existing key. At minimum ask about
 `use_google_scholar_library_access`, `use_sciencedirect_abstracts`, and optional Semantic Scholar
 enrichment.
 For `include_paywalled`, explain the lawful-access and external
-NVIDIA-processing conditions in
+Gemini API processing conditions in
 [references/user-interaction.md](references/user-interaction.md) and require an
 explicit answer. Offer Google Scholar library access only after paywalled access
 is enabled; it remains off unless the user separately authorizes both browser
@@ -178,7 +180,7 @@ Do not invent a native filename or schema. Keep the following boundary:
 1. The coordinator shards source/query/page tasks.
 2. Budget workers search scholarly systems and return strict NDJSON candidates.
    Pass the user-approved `include_paywalled` value on every worker task.
-3. Workers never download PDFs, call NVIDIA, access Qdrant, run a shell, or receive
+3. Workers never download PDFs, call Gemini, access Qdrant, run a shell, or receive
    secrets.
 4. The coordinator imports results and independently resolves every persistent ID.
 
@@ -231,7 +233,7 @@ cargo run --release --locked -- --env-file "projects/$PROJECT_SLUG/.env" export 
 
 Do not hard-reject a verified scholarly record only because Crossref, OpenAlex, or another public
 metadata source omits its abstract. Preserve the DOI and canonical metadata, record
-`screening-abstract-unavailable:+0`, and let Nemotron perform conservative bibliographic triage
+`screening-abstract-unavailable:+0`, and let Gemini Decision perform conservative bibliographic triage
 from the title, year, type, and venue. Treat that triage as low-confidence: obtain and verify the
 authorized PDF before using the work as evidence. When `include_paywalled` is enabled, continue to
 the normal manual or authorized Scholar handoff.
@@ -310,7 +312,16 @@ cargo run --release --locked -- ingest
 After upgrading a pre-isolation workspace, follow the migration procedure in
 [references/project-isolation.md](references/project-isolation.md). Run `init`
 once to assign its persistent `corpus_id`; this queues legacy indexed pages for
-the new `academic_literature_v2` collection. Re-ingest before querying.
+the new `academic_literature_v3` collection. Re-ingest before querying.
+
+After upgrading a corpus that was indexed with the retired NVIDIA Nemotron models,
+replace the `NVIDIA_*` and `NEMOTRON_*` lines in that paper's `.env` with
+`GEMINI_API_KEY`, set `QDRANT_COLLECTION=academic_literature_v3` and
+`QDRANT_VECTOR_SIZE=3072`, and run `ingest` once. The workspace records the
+embedding model, vector size, and collection its pages were indexed with, so
+`ingest` embeds every page again and `query` refuses to search until it has.
+Tell the user that this re-embeds the whole corpus through the Gemini API before
+running it.
 
 Inspect `status` and the audit output after every large run. A missing public abstract is incomplete
 metadata, not a rejection reason and not evidence that screening is complete. Do not treat a
@@ -352,11 +363,12 @@ cargo run --release --locked -- \
 ```
 
 The CLI embeds the text query, retrieves candidate PDF pages from Qdrant, then
-reranks each page using the same native-text-plus-image representation used for
-indexing. Image-only pages remain supported. Use the returned work ID, page
+scores each page with Gemini Decision using the same native-text-plus-image
+representation used for indexing. Image-only pages remain supported. Use the returned work ID, page
 number, DOI, and canonical citation to inspect and cite the original source.
 Join a relevant vector result to SQLite with `inspect-work`, then open the exact
-preserved PDF page. Treat vector and rerank scores only as ordering signals.
+preserved PDF page. Treat `vector_score`, `rerank_score`, and `rerank_confidence`
+only as ordering signals.
 
 ## Export citations and audit provenance
 
@@ -379,7 +391,7 @@ review; never use them for corpus discovery or semantic evidence retrieval.
 ## Consult API contracts
 
 Read [references/api-contracts.md](references/api-contracts.md) before changing
-NVIDIA, Qdrant, Crossref, OpenAlex, arXiv, or Semantic Scholar integrations. Keep
+Gemini, Qdrant, Crossref, OpenAlex, arXiv, or Semantic Scholar integrations. Keep
 raw provider records in SQLite so later metadata corrections remain traceable.
 
 Read [references/release-process.md](references/release-process.md) before changing

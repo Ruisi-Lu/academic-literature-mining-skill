@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::citations::csl_json;
 use crate::config::Settings;
 use crate::domain::{PageRecord, PdfArtifact, WorkRecord};
-use crate::nvidia::{NvidiaClient, PageModelInput};
+use crate::gemini::{GeminiClient, PageModelInput, RelevanceDecision};
 
 const POINT_NAMESPACE: Uuid = Uuid::from_u128(0x5a82_7355_c4df_4ec0_b52c_4a20_1d81_731b);
 
@@ -29,7 +29,10 @@ pub struct SearchResult {
     pub work_id: String,
     pub page_number: u32,
     pub vector_score: f64,
+    /// Gemini Decision rubric level normalized to [0, 1]; an ordering signal, not a probability.
     pub rerank_score: f64,
+    /// Certainty Gemini Decision reported for the rerank score, in [0, 1].
+    pub rerank_confidence: f64,
     pub citation: Value,
     pub pdf_url: String,
     pub pdf_path: String,
@@ -59,12 +62,8 @@ impl QdrantClient {
     }
 
     pub async fn ensure_collection(&self) -> Result<()> {
-        let url = format!(
-            "{}/collections/{}",
-            self.settings.qdrant_url, self.settings.qdrant_collection
-        );
-        let response = self.request(self.client.get(&url)).send().await?;
-        if response.status() == StatusCode::NOT_FOUND {
+        let url = self.collection_url();
+        let Some(size) = self.existing_vector_size().await? else {
             let payload = json!({
                 "vectors": {
                     "content": {
@@ -83,16 +82,50 @@ impl QdrantClient {
                 .await?;
             self.create_indices().await?;
             return Ok(());
+        };
+        self.check_vector_size(size)
+    }
+
+    /// Verifies that the collection a query is about to search exists with the configured vector
+    /// size, without creating it.
+    async fn require_collection(&self) -> Result<()> {
+        match self.existing_vector_size().await? {
+            Some(size) => self.check_vector_size(size),
+            None => bail!(
+                "Qdrant collection {} does not exist; run `litmine ingest` before querying",
+                self.settings.qdrant_collection
+            ),
         }
-        let response = response.error_for_status()?;
-        let value: Value = response.json().await?;
+    }
+
+    fn collection_url(&self) -> String {
+        format!(
+            "{}/collections/{}",
+            self.settings.qdrant_url, self.settings.qdrant_collection
+        )
+    }
+
+    async fn existing_vector_size(&self) -> Result<Option<usize>> {
+        let response = self
+            .request(self.client.get(self.collection_url()))
+            .send()
+            .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let value: Value = response.error_for_status()?.json().await?;
         let size = value
             .pointer("/result/config/params/vectors/content/size")
             .and_then(Value::as_u64)
-            .context("unable to read existing Qdrant vector size")? as usize;
+            .context("unable to read existing Qdrant vector size")?;
+        Ok(Some(size as usize))
+    }
+
+    fn check_vector_size(&self, size: usize) -> Result<()> {
         if size != self.settings.vector_size {
             bail!(
-                "Qdrant collection vector size is {size}, expected {}; use a new collection or re-ingest",
+                "Qdrant collection {} has vector size {size}, expected {}; set QDRANT_COLLECTION to a new collection and run `litmine ingest`",
+                self.settings.qdrant_collection,
                 self.settings.vector_size
             );
         }
@@ -141,13 +174,14 @@ impl QdrantClient {
 
     pub async fn search(
         &self,
-        nvidia: &NvidiaClient,
+        gemini: &GeminiClient,
         query: &str,
         top_k: usize,
         candidate_limit: usize,
     ) -> Result<Vec<SearchResult>> {
         let corpus_id = self.corpus_id()?;
-        let vector = nvidia.embed_query(query).await?;
+        self.require_collection().await?;
+        let vector = gemini.embed_query(query).await?;
         let url = format!(
             "{}/collections/{}/points/query",
             self.settings.qdrant_url, self.settings.qdrant_collection
@@ -172,14 +206,25 @@ impl QdrantClient {
                 text: text(point, "/payload/page_text"),
             })
             .collect::<Vec<_>>();
-        let mut scores = Vec::with_capacity(model_inputs.len());
-        for chunk in model_inputs.chunks(self.settings.rerank_batch_size) {
-            scores.extend(nvidia.rerank_pages(query, chunk).await?);
-        }
+        let decisions = gemini.score_pages(query, &model_inputs).await?;
         let mut results = points
             .into_iter()
-            .zip(scores)
-            .map(|(point, rerank_score)| SearchResult {
+            .zip(decisions)
+            .map(|(point, decision)| {
+                let (rerank_score, rerank_confidence) = match decision {
+                    RelevanceDecision::Scored(relevance) => (relevance.score, relevance.confidence),
+                    RelevanceDecision::Blocked { code } => {
+                        warn!(
+                            page_id = text(&point, "/payload/page_id").as_str(),
+                            code = code.as_str(),
+                            "page reranking was blocked by the Gemini input safety filter; ranking it last"
+                        );
+                        (0.0, 0.0)
+                    }
+                };
+                (point, rerank_score, rerank_confidence)
+            })
+            .map(|(point, rerank_score, rerank_confidence)| SearchResult {
                 corpus_id: text(&point, "/payload/corpus_id"),
                 page_id: text(&point, "/payload/page_id"),
                 work_id: text(&point, "/payload/work_id"),
@@ -189,6 +234,7 @@ impl QdrantClient {
                     .unwrap_or(0) as u32,
                 vector_score: point.get("score").and_then(Value::as_f64).unwrap_or(0.0),
                 rerank_score,
+                rerank_confidence,
                 citation: point
                     .pointer("/payload/citation")
                     .cloned()

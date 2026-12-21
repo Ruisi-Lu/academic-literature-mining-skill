@@ -4,7 +4,7 @@ mod config;
 mod discovery;
 mod domain;
 mod download;
-mod nvidia;
+mod gemini;
 mod pipeline;
 mod qdrant;
 mod quality;

@@ -21,7 +21,7 @@ and applies it as a mandatory Qdrant filter.
 
 | Need | Required live source | Command or tool |
 | --- | --- | --- |
-| Find passages, claims, methods, results, tables, figures, or counterevidence by meaning | Qdrant `content` vector followed by Nemotron VL reranking | `litmine query` / `search_evidence` |
+| Find passages, claims, methods, results, tables, figures, or counterevidence by meaning | Qdrant `content` vector followed by Gemini Decision page reranking | `litmine query` / `search_evidence` |
 | Filter or list works by status, year, quality, or title | SQLite `works` and `pages` tables | `litmine catalog` / `catalog_works` |
 | Resolve one retrieved `work_id`, its canonical metadata, provenance, PDF, and page locators | SQLite `works`, `source_records`, and `pages` tables | `litmine inspect-work` / `inspect_work` |
 | Count pipeline states | SQLite | `litmine status` / `corpus_status` |
@@ -83,7 +83,7 @@ For each important claim, make separate calls for:
 2. contradictory evidence, failure conditions, and limitations;
 3. measurement details or quantitative results when the claim depends on them.
 
-Treat `vector_score` and `rerank_score` only as ranking signals. Do not cite a
+Treat `vector_score`, `rerank_score`, and `rerank_confidence` only as ranking signals. Do not cite a
 score or infer truth, certainty, effect size, or study quality from it. Deduplicate
 results by `work_id`, but retain multiple pages when they support different parts
 of the claim.
@@ -119,7 +119,7 @@ When an MCP adapter exposes this corpus, use these tool definitions:
 
 - `search_evidence(workspace, query, top_k=20, candidate_limit=80)`: Open exactly
   one workspace, read its `corpus_id`, and perform the complete
-  Nemotron query embedding, Qdrant `content` vector search, and Nemotron VL page
+  Gemini query embedding, Qdrant `content` vector search, and Gemini Decision page
   rerank with the mandatory corpus filter. Make this the only tool described as
   capable of finding passage-level research evidence.
 - `catalog_works(workspace, status?, year_from?, year_to?, min_quality_score?,

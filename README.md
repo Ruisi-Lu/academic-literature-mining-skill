@@ -5,8 +5,8 @@ Rust. It discovers academically valuable papers, verifies persistent identifiers
 downloads authorized PDFs, optionally hands subscription PDFs off through a
 lawful user or browser-assisted library workflow, optionally fills DOI-matched
 missing abstracts through the official ScienceDirect API, indexes complete PDF pages as
-native text plus page images with NVIDIA Nemotron, and stores retrievable evidence
-in Qdrant.
+native text plus page images with Gemini Embedding 2, reranks evidence with Gemini
+Decision 2, and stores retrievable evidence in Qdrant.
 
 ## Why this project exists
 
@@ -21,9 +21,9 @@ Key properties:
 - Budget-model subagents perform bounded, read-only candidate discovery.
 - Crossref, OpenAlex, arXiv, optional Semantic Scholar enrichment, and opt-in ScienceDirect
   abstract retrieval.
-- NVIDIA Build hosted inference with:
-  - `nvidia/llama-nemotron-embed-vl-1b-v2`
-  - `nvidia/llama-nemotron-rerank-vl-1b-v2`
+- Gemini API hosted inference with:
+  - `gemini-embedding-2` for multimodal page and query embeddings
+  - `gemini-decision-2` for calibrated relevance screening and page reranking
 - Digital PDF pages use their embedded native text plus a complete rendered page
   image; pages without usable text automatically use image-only input.
 - Original PDFs, checksums, license assertions, raw metadata, and provenance are
@@ -47,14 +47,14 @@ flowchart LR
     D -->|Opt-in restricted access| M[User / library-linked Chrome]
     M --> E
     E --> F[PDFium native text + full-page image]
-    F --> G[Nemotron Embed VL text_image]
+    F --> G[Gemini Embedding 2 text + image]
     G --> H[(Qdrant)]
-    H --> I[Nemotron Rerank VL]
+    H --> I[Gemini Decision 2 rubric score]
     B --> J[(SQLite provenance)]
     J --> K[CSL JSON / BibTeX / RIS / audit]
 ```
 
-Search workers never receive NVIDIA or Qdrant credentials and never download
+Search workers never receive Gemini or Qdrant credentials and never download
 papers. The Rust coordinator independently resolves every persistent identifier
 before a record can enter the corpus.
 
@@ -63,7 +63,7 @@ before a record can enter the corpus.
 - Docker with Docker Compose for the prebuilt CLI and bundled Qdrant
 - Alternatively, [Rust stable](https://www.rust-lang.org/tools/install) `1.97.1`
   or newer, with Cargo, Clippy, and rustfmt, for a native CLI build
-- An [NVIDIA Build](https://build.nvidia.com/) API key
+- A [Gemini API](https://aistudio.google.com/apikey) key
 - An OpenAlex API key for OpenAlex discovery and OpenAlex-only identifier
   resolution
 - A contact email for polite Crossref requests
@@ -91,13 +91,13 @@ Replace `paper-a` with a unique slug for this paper. Edit only
 
 ```dotenv
 LITMINE_PROJECT=paper-a
-NVIDIA_API_KEY=your-nvidia-build-key
+GEMINI_API_KEY=your-gemini-api-key
 OPENALEX_API_KEY=your-openalex-key
 CONTACT_EMAIL=you@example.edu
 QDRANT_API_KEY=use-a-long-random-secret
 ```
 
-Get the NVIDIA key from <https://build.nvidia.com/settings/api-keys> and the
+Get the Gemini key from <https://aistudio.google.com/apikey> and the
 OpenAlex key from <https://openalex.org/settings/api>. `QDRANT_API_KEY` is a
 locally generated secret for the bundled self-hosted service, not a vendor-issued
 token. See [`references/user-interaction.md`](references/user-interaction.md) for
@@ -191,11 +191,12 @@ Start from `assets/research-plan.example.json`. A plan defines:
 - minimum academic-value and relevance scores;
 - corpus size and discovery stopping limits.
 
-The default `min_relevance_score` is `0.0`: Nemotron relevance scores rank records
-but do not act as an uncalibrated absolute acceptance gate. Set a nonzero value
-only after calibrating the exact screening query with labeled positive and negative
-examples. The canonical record preserves both the raw reranker logit and the
-sigmoid-normalized score.
+The default `min_relevance_score` is `0.0`: Gemini Decision relevance scores rank
+records but do not act as an absolute acceptance gate. The score is the expected level
+of a four-level rubric normalized to 0–1 (about 0.33 marginal, 0.67 relevant, 1.0
+highly relevant). Set a nonzero value only after calibrating the exact screening query
+with labeled positive and negative examples. The canonical record preserves the
+normalized score and the confidence Gemini Decision reported for it.
 
 Every discovery or screening run preserves the normalized active plan and an
 immutable, content-addressed copy under `projects/<slug>/metadata/plans/`.
@@ -256,7 +257,16 @@ target/release/litmine --env-file "projects/$PROJECT_SLUG/.env" screen --plan "p
 For a workspace created before per-paper isolation, first follow
 [`references/project-isolation.md`](references/project-isolation.md): place it in
 one `projects/<slug>/`, run `init` once to assign `corpus_id`, and re-ingest queued
-pages into `academic_literature_v2` before querying.
+pages into `academic_literature_v3` before querying.
+
+To upgrade a corpus indexed with the retired NVIDIA Nemotron models, replace the
+`NVIDIA_*` and `NEMOTRON_*` lines in that paper's `.env` with `GEMINI_API_KEY`, set
+`QDRANT_COLLECTION=academic_literature_v3` and `QDRANT_VECTOR_SIZE=3072`, and run
+`ingest` once. The workspace records which embedding model, vector size, and
+collection its pages were indexed with; `ingest` detects the change and embeds
+every page again, and `query` refuses to search until it has. Rendered pages are
+reused. Relevance scores stored by earlier screening runs keep their old scale
+until those records are screened again.
 
 To upgrade pages created by an older image-only version, explicitly rebuild and
 re-ingest them once:
@@ -276,9 +286,13 @@ target/release/litmine --env-file "projects/$PROJECT_SLUG/.env" query \
 ```
 
 Retrieval embeds the text question, retrieves candidate pages from Qdrant, and
-reranks the same native-text-plus-image page representations. Returned results
-include the work ID, one-based PDF page number, canonical citation, original PDF
-path and URL, SHA-256, and license metadata.
+scores each candidate's native-text-plus-image page representation with one Gemini
+Decision request. Returned results include the work ID, one-based PDF page number,
+`vector_score`, `rerank_score`, `rerank_confidence`, canonical citation, original
+PDF path and URL, SHA-256, and license metadata. Each candidate costs roughly one
+page of input tokens, so lower `--candidate-limit` or set
+`GEMINI_DECISION_MEDIA_RESOLUTION=low` on a free-tier key with a small
+tokens-per-minute quota.
 
 Query live relational metadata without scanning exports:
 
@@ -328,7 +342,7 @@ completeness, age-normalized citations, field-normalized signals, influential
 citations, evidence-synthesis markers, and authorized full text. Final priority is:
 
 ```text
-0.55 × Nemotron relevance + 0.45 × academic-value score
+0.55 × Gemini Decision relevance + 0.45 × academic-value score
 ```
 
 This score is research triage, not proof of truth or methodological validity. A
@@ -340,19 +354,24 @@ appropriate field-specific instrument. See
 
 The original PDF is always retained as the source artifact. PDFium prepares two
 aligned representations for each one-based page: its embedded native text layer
-and a JPEG rendering of the complete page. Digital pages are embedded with
-`modality: "text_image"` and reranked with both `text` and `image`, preserving the
-visual layout, tables, charts, formulas, and figures that plain extraction loses.
+and a JPEG rendering of the complete page. Digital pages are embedded as one
+aggregated image-plus-text vector and reranked with both the text and the image,
+preserving the visual layout, tables, charts, formulas, and figures that plain
+extraction loses.
 
 Pages without a usable native text layer, including scanned pages, automatically
-fall back to image-only embedding and reranking. The pipeline performs no OCR and
-does not split pages into semantic text chunks. Extracted text is retrieval
+fall back to image-only embedding and reranking. The pipeline performs no local OCR
+and does not split pages into semantic text chunks. Extracted text is retrieval
 metadata, not a citation source; always verify quotations in the preserved PDF.
 
-The NVIDIA Embed and Rerank model APIs do not accept an `application/pdf` payload.
-They accept text and base64 image data URLs, so the complete page rendering remains
-the required visual input. Each decoded page image is checked against NVIDIA's
-25 MiB limit.
+Gemini Embedding 2 and Gemini Decision 2 can read `application/pdf` directly, but
+the pipeline deliberately keeps sending one page of text plus its rendered image:
+the embedding model accepts at most six PDF pages per request and Google recommends
+one page per embedding, so page units are required either way, and rendering once
+gives embedding, reranking, and human verification the same checksummed page image.
+Each page image must stay below 15 MiB, and embedding input beyond 8,192 tokens is
+truncated, so the image is sent first and only an unusually long text layer can lose
+its tail.
 
 ## Preserved citation and provenance data
 

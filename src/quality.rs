@@ -200,7 +200,7 @@ pub fn assess(record: &WorkRecord, plan: &ResearchPlan) -> QualityAssessment {
         score,
         tier,
         relevance_score: 0.0,
-        relevance_logit: None,
+        relevance_confidence: None,
         priority_score: 0.0,
         accepted: rejection_reasons.is_empty(),
         signals,
@@ -211,11 +211,11 @@ pub fn assess(record: &WorkRecord, plan: &ResearchPlan) -> QualityAssessment {
 
 pub fn add_relevance(
     mut assessment: QualityAssessment,
-    relevance_logit: f64,
     relevance_score: f64,
+    relevance_confidence: f64,
     plan: &ResearchPlan,
 ) -> QualityAssessment {
-    assessment.relevance_logit = Some(relevance_logit);
+    assessment.relevance_confidence = Some(relevance_confidence.clamp(0.0, 1.0));
     assessment.relevance_score = relevance_score.clamp(0.0, 1.0);
     assessment.priority_score =
         assessment.relevance_score * 0.55 + (assessment.score / 100.0) * 0.45;
@@ -227,6 +227,22 @@ pub fn add_relevance(
     assessment.accepted = assessment.rejection_reasons.is_empty()
         && assessment.score >= plan.min_quality_score
         && assessment.relevance_score >= plan.min_relevance_score;
+    assessment
+}
+
+/// Rejects a record whose screening passage the provider refused to evaluate, keeping the refusal
+/// visible in the stored rejection reasons instead of failing the whole screening run.
+pub fn reject_blocked_relevance(
+    mut assessment: QualityAssessment,
+    block_code: &str,
+) -> QualityAssessment {
+    assessment.relevance_score = 0.0;
+    assessment.relevance_confidence = None;
+    assessment.priority_score = (assessment.score / 100.0) * 0.45;
+    assessment.rejection_reasons.push(format!(
+        "relevance screening blocked by the Gemini input safety filter ({block_code})"
+    ));
+    assessment.accepted = false;
     assessment
 }
 
@@ -271,16 +287,29 @@ mod tests {
     }
 
     #[test]
-    fn relevance_keeps_the_raw_logit_and_normalized_score() {
+    fn relevance_keeps_the_normalized_score_and_decision_confidence() {
         let assessment = QualityAssessment {
             score: 80.0,
             accepted: true,
             ..QualityAssessment::default()
         };
-        let ranked = add_relevance(assessment, -3.5, 0.029312, &plan());
-        assert_eq!(ranked.relevance_logit, Some(-3.5));
+        let ranked = add_relevance(assessment, 0.029312, 0.91, &plan());
+        assert_eq!(ranked.relevance_confidence, Some(0.91));
         assert_eq!(ranked.relevance_score, 0.029312);
         assert!(!ranked.accepted);
+    }
+
+    #[test]
+    fn blocked_relevance_rejects_the_record_with_a_visible_reason() {
+        let assessment = QualityAssessment {
+            score: 80.0,
+            accepted: true,
+            ..QualityAssessment::default()
+        };
+        let blocked = reject_blocked_relevance(assessment, "safety");
+        assert!(!blocked.accepted);
+        assert_eq!(blocked.relevance_score, 0.0);
+        assert!(blocked.rejection_reasons[0].contains("(safety)"));
     }
 
     #[test]

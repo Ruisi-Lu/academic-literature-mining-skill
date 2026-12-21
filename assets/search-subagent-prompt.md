@@ -18,7 +18,7 @@ Follow these rules:
    them.
 7. Do not decide that a paper is non-retracted, peer reviewed, open access, or high quality unless
    reporting raw evidence. The coordinator verifies those properties.
-8. Do not download PDFs, call NVIDIA, write Qdrant, use secrets, or modify the repository.
+8. Do not download PDFs, call Gemini, write Qdrant, use secrets, or modify the repository.
 9. Read `include_paywalled` from the task. When it is false, do not add deliberate
    subscription-only publisher searches beyond ordinary scholarly-index results. When it is true,
    search paid journals too, but inspect only public metadata and landing pages; return official

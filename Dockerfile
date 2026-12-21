@@ -17,9 +17,9 @@ RUN --mount=type=cache,id=litmine-cargo-registry,target=/usr/local/cargo/registr
     && cp "/build/target/${TARGETARCH}/release/litmine" /tmp/litmine
 
 # Cache the platform-specific PDFium library in the image. The placeholder only satisfies the
-# local configuration preflight; the doctor command does not contact NVIDIA in this step.
+# local configuration preflight; the doctor command does not contact Gemini in this step.
 ENV PDFIUM_AUTO_CACHE_DIR=/opt/litmine/pdfium
-RUN NVIDIA_API_KEY=container-build-placeholder \
+RUN GEMINI_API_KEY=container-build-placeholder \
     /tmp/litmine doctor --prepare-pdfium
 
 FROM debian:bookworm-slim AS runtime

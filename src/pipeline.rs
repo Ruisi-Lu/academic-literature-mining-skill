@@ -23,9 +23,9 @@ use crate::download::{
     DownloadedPdf, ManualDownloadRequest, USER_SUPPLIED_LICENSE, client as download_client,
     download_work, import_manual_pdf, manual_download_request, pdf_destination,
 };
-use crate::nvidia::{NvidiaClient, PageModelInput};
+use crate::gemini::{GeminiClient, PageModelInput, RelevanceDecision};
 use crate::qdrant::{QdrantClient, SearchResult};
-use crate::quality::{add_relevance, assess};
+use crate::quality::{add_relevance, assess, reject_blocked_relevance};
 use crate::render::render_pdf;
 use crate::state::State;
 use crate::util::{atomic_json, normalize_arxiv, normalize_doi, now, sha256_file};
@@ -222,7 +222,7 @@ pub async fn screen(state: &State, settings: &Settings, plan: &ResearchPlan) -> 
     if plan.use_sciencedirect_abstracts {
         settings.require_elsevier()?;
     }
-    let nvidia = NvidiaClient::new(settings)?;
+    let gemini = GeminiClient::new(settings)?;
     let promoted = refresh_formal_metadata(state, settings).await?;
     if promoted > 0 {
         info!(
@@ -256,29 +256,36 @@ pub async fn screen(state: &State, settings: &Settings, plan: &ResearchPlan) -> 
         record.quality = assess(&record, plan);
         assessments.push((work_id, record));
     }
-    for chunk in assessments.chunks_mut(settings.rerank_batch_size) {
-        let eligible = chunk
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, record))| record.quality.accepted)
-            .map(|(index, (_, record))| (index, record.screening_passage()))
-            .collect::<Vec<_>>();
-        if eligible.is_empty() {
-            continue;
-        }
-        let passages = eligible
-            .iter()
-            .map(|(_, passage)| passage.clone())
-            .collect::<Vec<_>>();
-        let scores = nvidia
-            .rerank_text(&plan.screening_query(), &passages)
-            .await?;
-        for ((index, _), score) in eligible.into_iter().zip(scores) {
-            let record = &mut chunk[index].1;
-            relevance_scores.push(score.normalized);
-            record.quality =
-                add_relevance(record.quality.clone(), score.logit, score.normalized, plan);
-        }
+    let (eligible, passages): (Vec<usize>, Vec<String>) = assessments
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, record))| record.quality.accepted)
+        .map(|(index, (_, record))| (index, record.screening_passage()))
+        .unzip();
+    let decisions = gemini
+        .score_records(&plan.screening_query(), &passages)
+        .await?;
+    for (index, decision) in eligible.into_iter().zip(decisions) {
+        let (work_id, record) = &mut assessments[index];
+        record.quality = match decision {
+            RelevanceDecision::Scored(relevance) => {
+                relevance_scores.push(relevance.score);
+                add_relevance(
+                    record.quality.clone(),
+                    relevance.score,
+                    relevance.confidence,
+                    plan,
+                )
+            }
+            RelevanceDecision::Blocked { code } => {
+                warn!(
+                    work_id = work_id.as_str(),
+                    code = code.as_str(),
+                    "relevance screening was blocked by the Gemini input safety filter"
+                );
+                reject_blocked_relevance(record.quality.clone(), &code)
+            }
+        };
     }
     assessments.sort_by(|left, right| {
         right
@@ -323,12 +330,12 @@ fn zero_selection_diagnostic(scores: &[f64], threshold: f64) -> String {
     let mean = scores.iter().sum::<f64>() / scores.len() as f64;
     if threshold > 0.0 {
         format!(
-            "screening selected zero papers after reranking {} eligible records (sigmoid relevance min={minimum:.6}, mean={mean:.6}, max={maximum:.6}, configured threshold={threshold:.6}); reranker sigmoid scores are not universally calibrated—set min_relevance_score to 0.0 for rank-only triage or calibrate a nonzero threshold with labeled positives and negatives",
+            "screening selected zero papers after scoring {} eligible records (relevance min={minimum:.6}, mean={mean:.6}, max={maximum:.6}, configured threshold={threshold:.6}); relevance is the Gemini Decision rubric level normalized to 0-1 (about 0.33 marginal, 0.67 relevant, 1.0 highly relevant)—set min_relevance_score to 0.0 for rank-only triage or calibrate a nonzero threshold with labeled positives and negatives",
             scores.len()
         )
     } else {
         format!(
-            "screening selected zero papers despite rank-only relevance screening of {} eligible records (sigmoid relevance min={minimum:.6}, mean={mean:.6}, max={maximum:.6}); inspect target_papers, post-resolution retraction checks, and stored rejection reasons",
+            "screening selected zero papers despite rank-only relevance screening of {} eligible records (relevance min={minimum:.6}, mean={mean:.6}, max={maximum:.6}); inspect target_papers, post-resolution retraction checks, and stored rejection reasons",
             scores.len()
         )
     }
@@ -515,9 +522,18 @@ pub fn render_downloaded(
 }
 
 pub async fn ingest_pages(state: &mut State, settings: &Settings) -> Result<usize> {
-    let nvidia = NvidiaClient::new(settings)?;
+    let gemini = GeminiClient::new(settings)?;
     let qdrant = QdrantClient::for_corpus(settings, state.corpus_id())?;
     qdrant.ensure_collection().await?;
+    let signature = settings.index_signature();
+    let requeued = state.sync_index_signature(&signature)?;
+    if requeued > 0 {
+        warn!(
+            requeued,
+            signature = signature.as_str(),
+            "the embedding model, vector size, or collection changed; indexing previously indexed pages again"
+        );
+    }
     let pages = state.pages_for_indexing()?;
     let mut indexed = 0;
     for chunk in pages.chunks(settings.embed_batch_size) {
@@ -528,13 +544,13 @@ pub async fn ingest_pages(state: &mut State, settings: &Settings) -> Result<usiz
                 text: page.page_text.clone(),
             })
             .collect::<Vec<_>>();
-        let vectors = nvidia.embed_pages(&model_inputs).await?;
+        let vectors = gemini.embed_pages(&model_inputs).await?;
         if vectors
             .iter()
             .any(|vector| vector.len() != settings.vector_size)
         {
             anyhow::bail!(
-                "NVIDIA embedding dimension does not match QDRANT_VECTOR_SIZE={}",
+                "Gemini embedding dimension does not match QDRANT_VECTOR_SIZE={}",
                 settings.vector_size
             );
         }
@@ -559,9 +575,19 @@ pub async fn query(
     if top_k == 0 || candidate_limit == 0 {
         anyhow::bail!("top_k and candidate_limit must be positive");
     }
-    let nvidia = NvidiaClient::new(settings)?;
+    let gemini = GeminiClient::new(settings)?;
+    let signature = settings.index_signature();
+    match state.index_signature()? {
+        Some(stored) if stored == signature => {}
+        Some(stored) => anyhow::bail!(
+            "this corpus was indexed as {stored}, but the current configuration is {signature}; run `litmine ingest` to index its pages again before querying"
+        ),
+        None => anyhow::bail!(
+            "this corpus has no pages indexed for {signature}; run `litmine ingest` before querying"
+        ),
+    }
     let qdrant = QdrantClient::for_corpus(settings, state.corpus_id())?;
-    qdrant.search(&nvidia, query, top_k, candidate_limit).await
+    qdrant.search(&gemini, query, top_k, candidate_limit).await
 }
 
 pub fn export(state: &State) -> Result<CorpusAudit> {

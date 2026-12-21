@@ -85,7 +85,7 @@ Map these concepts to the local manifest:
 | `output_contract` | Require UTF-8 NDJSON conforming to `assets/subagent-result.schema.json`. |
 | `prompt_template` | Install `assets/search-subagent-prompt.md` as the role's system/task prompt. |
 
-Do not pass `NVIDIA_API_KEY`, `QDRANT_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`,
+Do not pass `GEMINI_API_KEY`, `QDRANT_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`,
 `ELSEVIER_API_KEY`, or unrelated environment variables to search workers. The coordinator alone
 imports and verifies results.
 
@@ -185,7 +185,7 @@ Read [`references/user-interaction.md`](references/user-interaction.md) and guid
 every missing parameter. Do not ask them to paste a key into chat or expose secret values while
 checking configuration. In particular:
 
-- get `NVIDIA_API_KEY` from <https://build.nvidia.com/settings/api-keys>;
+- get `GEMINI_API_KEY` from <https://aistudio.google.com/apikey>;
 - get `OPENALEX_API_KEY` from <https://openalex.org/settings/api> when OpenAlex is selected;
 - set `CONTACT_EMAIL` for Crossref requests;
 - ask before enabling optional Semantic Scholar enrichment and, if accepted, request its key at
@@ -197,8 +197,8 @@ checking configuration. In particular:
 Set real secrets only in the selected project's `.env`. Keep both required model IDs unchanged:
 
 ```dotenv
-NEMOTRON_EMBED_MODEL_ID=nvidia/llama-nemotron-embed-vl-1b-v2
-NEMOTRON_RERANK_MODEL_ID=nvidia/llama-nemotron-rerank-vl-1b-v2
+GEMINI_EMBED_MODEL_ID=gemini-embedding-2
+GEMINI_DECISION_MODEL_ID=gemini-decision-2
 ```
 
 ## 6. Start Qdrant
@@ -227,7 +227,7 @@ Do not expose ports 6333 or 6334 beyond loopback without TLS and network access 
 
 ## 7. Validate the installation
 
-The prebuilt image already contains PDFium. Validate its NVIDIA configuration, bundled PDFium, and
+The prebuilt image already contains PDFium. Validate its Gemini configuration, bundled PDFium, and
 Qdrant without a host Rust toolchain:
 
 ```bash
@@ -238,7 +238,7 @@ docker compose --env-file "projects/$PROJECT_SLUG/.env" run --rm litmine \
 ```
 
 For native mode, explain that `--prepare-pdfium` downloads and caches a native PDFium library. Ask
-before enabling that switch, then validate NVIDIA configuration, Qdrant, and the Rust tests:
+before enabling that switch, then validate Gemini configuration, Qdrant, and the Rust tests:
 
 ```bash
 cargo run --release --locked -- \
@@ -250,8 +250,13 @@ cargo test --locked
 In native mode, `PDFIUM_AUTO_CACHE_DIR` defaults to a skill-local `.cache/pdfium`. In container
 mode, the release image supplies a read-only cache under `/opt/litmine/pdfium`. PDFium extracts
 each page's embedded native text and renders its complete page image. The pipeline combines both
-for model input, performs no OCR, and falls back to image-only for pages without a usable text
-layer.
+for model input, performs no local OCR, and falls back to image-only for pages without a usable
+text layer.
+
+`doctor` alone validates configuration offline. Add `--check-gemini` to make one minimal live
+embedding and one decision; it proves that the key, both pinned models, and `QDRANT_VECTOR_SIZE`
+work before a long run depends on them. Explain that it sends two small billable requests and run
+it once the user agrees.
 
 ## 8. Run a corpus
 
@@ -317,7 +322,14 @@ the explicit refresh avoids unexpectedly rerendering every indexed PDF during no
 For any workspace created before per-paper isolation, follow
 [`references/project-isolation.md`](references/project-isolation.md). After placing it under one
 authorized `projects/<slug>/`, run `init` once to persist `corpus_id`, then re-ingest its queued
-pages into `academic_literature_v2` before querying.
+pages into `academic_literature_v3` before querying.
+
+When upgrading a corpus that was indexed with the retired NVIDIA Nemotron models, replace the
+`NVIDIA_*` and `NEMOTRON_*` lines in `projects/<slug>/.env` with the Gemini settings from the new
+`.env.example`, set `QDRANT_COLLECTION=academic_literature_v3` and `QDRANT_VECTOR_SIZE=3072`, and
+run `ingest` once. `ingest` detects that the embedding model changed and embeds every page again;
+`query` refuses to search until it has. Rendered pages are reused, and the old collection stays in
+that paper's Qdrant volume until the user authorizes its removal.
 
 For every later upgrade, require a clean worktree, fetch complete history and tags, and use
 `git pull --ff-only`. Then reread the new `Cargo.toml` version, verify its matching published

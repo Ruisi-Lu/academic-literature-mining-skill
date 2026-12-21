@@ -3,37 +3,73 @@
 Read this file before changing endpoints, payload formats, model IDs, or collection dimensions.
 Recheck authoritative vendor documentation when APIs may have changed.
 
-## NVIDIA Build
+## Gemini API
 
-Use:
+Use the Gemini Developer API (`v1beta`):
 
-- embeddings: `POST https://integrate.api.nvidia.com/v1/embeddings`
-- model: `nvidia/llama-nemotron-embed-vl-1b-v2`
-- reranking: `POST https://ai.api.nvidia.com/v1/retrieval/nvidia/llama-nemotron-rerank-vl-1b-v2/reranking`
-- model: `nvidia/llama-nemotron-rerank-vl-1b-v2`
-- authentication: `Authorization: Bearer $NVIDIA_API_KEY`
+- query embedding: `POST {base}/models/gemini-embedding-2:embedContent`
+- page embeddings: `POST {base}/models/gemini-embedding-2:batchEmbedContents`
+- relevance decisions: `POST {base}/decisions` with model `gemini-decision-2`
+- base: `https://generativelanguage.googleapis.com/v1beta`
+- authentication: `x-goog-api-key: $GEMINI_API_KEY`; never put the key in a URL
 
-Embed digital document pages with `input_type: "passage"`, `modality: "text_image"`, float
-output, embedded native page text, and a base64 image data URL for the complete rendered page.
-The API accepts a modality array whose entries align with the input array. Use `modality: "image"`
-for individual pages whose native text is empty. Embed retrieval questions with
-`input_type: "query"` and `modality: "text"`.
+### Embeddings
 
-Rerank a text query against passages containing both `text` and `image` data URLs. For image-only
-pages, omit `text` rather than sending an empty string. Preserve the returned `index` when mapping
-logits back to candidates. Preserve both the raw logit and sigmoid-normalized score; do not
-interpret the sigmoid value as a calibrated relevance probability without project-specific
-validation.
+Gemini Embedding 2 has no `task_type` field and aggregates every part of one `Content` into a
+single vector. Embed each digital page as one `Content` holding the complete rendered page as
+`inlineData` followed by its embedded native text, with no task prefix; send only the image for
+pages whose native text is empty. Put one `Content` per page in `batchEmbedContents` to receive
+one vector per page in request order. Embed retrieval questions as text prefixed with
+`task: search result | query: `.
 
-The current embeddings request contract accepts text and image inputs, not an
-`application/pdf` data URL. Treat the PDF as the source document and render each complete page to
-an image with PDFium. Extract only the embedded native text layer for the same page and combine it
-with the page image as `text_image`; do not OCR or create semantic text chunks. The image preserves
-layout, tables, charts, formulas, figures, and text-order information that native extraction can
-lose. Fall back to image-only for scans or extraction failures.
+Send `outputDimensionality` equal to `QDRANT_VECTOR_SIZE` on every request. The default is 3072;
+768 and 1536 are the other recommended sizes and are returned already normalized. Input is limited
+to 8,192 tokens and silently truncated beyond that, which is why the image goes before the text.
+Supported page-image formats are JPEG and PNG; keep each below 15 MiB. The model documents a limit
+of six images per request, so `GEMINI_EMBED_BATCH_SIZE` is capped at six pages.
 
-Keep each decoded page image below 25 MiB. The default vector size is 2048. Re-ingest into a new
-collection if the embedding model or vector dimension changes.
+The model also accepts `application/pdf`, but only one file of at most six pages per request, and
+Google recommends one page per embedding. Treat the PDF as the source document and keep rendering
+each complete page with PDFium: page units are required either way, and the rendered image is the
+checksummed artifact shared by embedding, reranking, and human verification. Extract only the
+embedded native text layer for the same page; do not OCR locally or create semantic text chunks.
+The image preserves layout, tables, charts, formulas, figures, and text-order information that
+native extraction can lose.
+
+Vectors from different embedding models are incompatible. The workspace stores an index signature
+(model, vector size, collection) in SQLite `workspace_meta`; `ingest` re-queues every page when it
+changes and `query` refuses to search a corpus whose signature differs from the configuration.
+Use a new collection name whenever the model or vector size changes.
+
+### Decisions
+
+Gemini Decision 2 returns calibrated probabilities instead of text and bills input tokens only.
+Send one request per candidate: the candidate (a screening passage, or a page as a `text` block
+plus an `image` block with `data`, `mime_type`, and `resolution`) is the shared `input`, and a
+single `score` question carries the research question or query in `instructions` and a four-level
+linear rubric in `criteria`. Read `answers.relevance.score`, divide it by the highest level index,
+and keep `confidence`. Keep untrusted document content in `input` and the trusted query in the
+question. For image-only pages, omit the text block rather than sending an empty string.
+
+One candidate per request keeps a score independent of the other candidates in a run, which
+`min_relevance_score` thresholds and resumed runs rely on. Run requests concurrently up to
+`GEMINI_DECISION_CONCURRENCY`. The Decisions API has no batch mode, context caching, or flex tier.
+
+HTTP 400 with a string `error.code` such as `safety`, `prohibited_content`, `blocklist`,
+`image_safety`, or `content_blocked` means the input was refused and a retry cannot succeed:
+reject that record with the code as its reason, or rank that page last, and continue. Any other
+400 is a request defect and must fail. Retry 429 and 5xx responses, honoring `Retry-After` or the
+`retryDelay` in the error details. Thresholds tuned on another model, including Gemini Decision 1,
+must be recalibrated.
+
+A page image costs about 266 input tokens at `low`, 532 at `medium`, and more at `high`
+resolution, in addition to its text. Free-tier keys have small tokens-per-minute quotas, and
+Google may use free-tier inputs to improve its products; use a paid-tier key for licensed or
+unpublished material.
+
+The `gemini-api` command-line client can exercise the same Decisions contract for manual
+checks (`gemini-api decide --body @request.json -o json`, version 0.7.0 or later). It has no
+embedding command, so it cannot replace the coordinator's embedding calls.
 
 ## Qdrant
 
@@ -60,7 +96,7 @@ Create payload indexes only for frequent filters:
 
 Use deterministic corpus-scoped UUID point IDs so retries are idempotent. Wait for upserts before
 marking SQLite pages as indexed. When migrating legacy data, use the new
-`academic_literature_v2` collection and queue every legacy page for re-ingestion.
+`academic_literature_v3` collection and queue every legacy page for re-ingestion.
 
 ## Scholarly sources
 
@@ -87,14 +123,15 @@ coordinator-provided path, and confirm completion. Do not receive or automate th
 
 ## Authoritative documentation
 
-- NVIDIA Embed VL API:
-  <https://docs.nvidia.com/nim/nemo-retriever/text-embedding/2.0.0/reference.html>
-- NVIDIA Build Embed VL endpoint:
-  <https://docs.api.nvidia.com/nim/re/reference/nvidia-llama-nemotron-embed-vl-1b-v2-infer>
-- NVIDIA Rerank VL API:
-  <https://docs.nvidia.com/nim/nemo-retriever/text-reranking/latest/use-the-api-openai.html>
-- NVIDIA Build Rerank VL endpoint:
-  <https://docs.api.nvidia.com/nim/reference/nvidia-llama-nemotron-rerank-vl-1b-v2-infer>
+- Gemini embeddings guide and `embedContent` reference:
+  <https://ai.google.dev/gemini-api/docs/embeddings> and
+  <https://aistudio.google.com/api-reference/embeddings/embed-content>
+- Gemini Decisions API guide and Gemini Decision 2 model page:
+  <https://aistudio.google.com/docs/decisions-api> and
+  <https://aistudio.google.com/docs/models/gemini-decision-2>
+- Gemini API rate limits and media resolution:
+  <https://aistudio.google.com/docs/rate-limits> and
+  <https://aistudio.google.com/docs/media-resolution>
 - Qdrant installation and monitoring:
   <https://qdrant.tech/documentation/installation/> and
   <https://qdrant.tech/documentation/ops-monitoring/monitoring/>

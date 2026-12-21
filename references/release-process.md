@@ -28,7 +28,7 @@ Pushing `vX.Y.Z` starts `.github/workflows/release.yml`. It:
 5. publishes SBOM/provenance metadata and a GitHub artifact attestation;
 6. creates the GitHub Release only after the image and attestation succeed.
 
-The workflow uses the repository-scoped `GITHUB_TOKEN`; do not add NVIDIA, Qdrant, scholarly API,
+The workflow uses the repository-scoped `GITHUB_TOKEN`; do not add Gemini, Qdrant, scholarly API,
 browser, or publisher credentials. GitHub's official container publishing guide is
 <https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images>.
 

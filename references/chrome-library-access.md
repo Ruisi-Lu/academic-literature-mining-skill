@@ -57,7 +57,7 @@ profile, including authenticated content. Ask the user to:
    **Settings → Library links** themselves;
 3. complete any library proxy, VPN, publisher, 2FA, consent, or CAPTCHA interaction themselves;
 4. confirm that their subscription terms permit the download, local preservation, and configured
-   NVIDIA processing;
+   Gemini API processing;
 5. enable Chrome remote debugging and approve the MCP connection themselves when their chosen
    setup requires it.
 

@@ -701,6 +701,52 @@ impl State {
         .collect()
     }
 
+    /// Records which embedding space and collection the indexed pages belong to. When it differs
+    /// from the stored signature (or none was stored by an older release), every page is queued
+    /// for indexing again, because vectors from another model or collection cannot be queried.
+    /// Returns the number of pages that were re-queued.
+    pub fn sync_index_signature(&mut self, signature: &str) -> Result<usize> {
+        let transaction = self.connection.transaction()?;
+        let stored = transaction
+            .query_row(
+                "SELECT value FROM workspace_meta WHERE key='index_signature'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if stored.as_deref() == Some(signature) {
+            return Ok(0);
+        }
+        let requeued = transaction.execute(
+            "UPDATE pages SET indexed_at=NULL WHERE indexed_at IS NOT NULL",
+            [],
+        )?;
+        transaction.execute(
+            "UPDATE works SET status='rendered', updated_at=?1 WHERE status='indexed'",
+            [now()],
+        )?;
+        transaction.execute(
+            r#"
+            INSERT INTO workspace_meta (key, value) VALUES ('index_signature', ?1)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+            "#,
+            [signature],
+        )?;
+        transaction.commit()?;
+        Ok(requeued)
+    }
+
+    pub fn index_signature(&self) -> Result<Option<String>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT value FROM workspace_meta WHERE key='index_signature'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
     pub fn mark_pages_indexed(&mut self, pages: &[PageRecord]) -> Result<()> {
         let transaction = self.connection.transaction()?;
         let timestamp = now();
@@ -1096,5 +1142,52 @@ mod tests {
         assert_eq!(migrated.pages_for_indexing().unwrap().len(), 1);
         assert_eq!(migrated.summary().unwrap(), vec![("rendered".into(), 1)]);
         Uuid::parse_str(migrated.corpus_id()).unwrap();
+    }
+
+    #[test]
+    fn changing_the_index_signature_queues_indexed_pages_for_reindexing() {
+        let temporary = tempdir().unwrap();
+        let workspace = temporary.path().join("corpus");
+        let mut state = State::open(&workspace).unwrap();
+        let mut record = WorkRecord::new("crossref", "10.1000/reindex");
+        record.ids.insert("doi".into(), "10.1000/reindex".into());
+        let work_id = state.upsert_work(&record, "rendered").unwrap();
+        let page = PageRecord {
+            page_id: "reindex-page".into(),
+            work_id: work_id.clone(),
+            page_number: 1,
+            image_path: workspace.join("pages/reindex.jpg").display().to_string(),
+            image_sha256: "sha256".into(),
+            page_text: "text".into(),
+            width: 100,
+            height: 200,
+            indexed_at: None,
+        };
+        state
+            .replace_pages(&work_id, std::slice::from_ref(&page))
+            .unwrap();
+        // A corpus indexed by a release that stored no signature used the retired embedding model.
+        state
+            .mark_pages_indexed(std::slice::from_ref(&page))
+            .unwrap();
+        assert_eq!(state.index_signature().unwrap(), None);
+
+        assert_eq!(state.sync_index_signature("model-a|3072|v3").unwrap(), 1);
+        assert_eq!(state.pages_for_indexing().unwrap().len(), 1);
+        assert_eq!(state.summary().unwrap(), vec![("rendered".into(), 1)]);
+
+        state
+            .mark_pages_indexed(std::slice::from_ref(&page))
+            .unwrap();
+        assert_eq!(state.sync_index_signature("model-a|3072|v3").unwrap(), 0);
+        assert!(state.pages_for_indexing().unwrap().is_empty());
+        assert_eq!(state.summary().unwrap(), vec![("indexed".into(), 1)]);
+
+        assert_eq!(state.sync_index_signature("model-a|768|v3").unwrap(), 1);
+        assert_eq!(
+            state.index_signature().unwrap().as_deref(),
+            Some("model-a|768|v3")
+        );
+        assert_eq!(state.pages_for_indexing().unwrap().len(), 1);
     }
 }

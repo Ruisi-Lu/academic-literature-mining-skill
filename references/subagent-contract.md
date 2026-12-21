@@ -15,7 +15,7 @@ The coordinator must:
 3. deduplicate canonical records;
 4. run retraction and scholarly-type exclusions;
 5. calculate academic-value signals;
-6. use Nemotron Rerank for research-question relevance;
+6. use Gemini Decision for research-question relevance;
 7. download only independently authorized open-access PDFs automatically, or accept a
    user-supplied PDF through the explicit manual handoff when the research plan opted in;
 8. export and audit citations.

@@ -175,8 +175,9 @@ pub struct QualityAssessment {
     pub tier: String,
     #[serde(default)]
     pub relevance_score: f64,
+    /// Certainty Gemini Decision 2 reported for the relevance score, in [0, 1].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relevance_logit: Option<f64>,
+    pub relevance_confidence: Option<f64>,
     #[serde(default)]
     pub priority_score: f64,
     #[serde(default)]

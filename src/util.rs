@@ -186,15 +186,6 @@ pub fn safe_slug(value: &str, fallback: &str) -> String {
     chosen.chars().take(96).collect()
 }
 
-pub fn sigmoid(value: f64) -> f64 {
-    if value >= 0.0 {
-        1.0 / (1.0 + (-value).exp())
-    } else {
-        let exponential = value.exp();
-        exponential / (1.0 + exponential)
-    }
-}
-
 static DOI_PATTERN: OnceLock<Regex> = OnceLock::new();
 static ARXIV_PATTERN: OnceLock<Regex> = OnceLock::new();
 

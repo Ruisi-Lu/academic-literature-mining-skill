@@ -36,7 +36,7 @@ search-worker environments. Pass the exact project file to every Compose call wi
 
 | Setting | When needed | User action |
 | --- | --- | --- |
-| `NVIDIA_API_KEY` | `doctor`, `screen`, `ingest`, `query`, and `mine` | Sign in at <https://build.nvidia.com/settings/api-keys>, generate a key, and set `NVIDIA_API_KEY=<key>` in the project `.env`. Verify with `litmine doctor`; do not change the two pinned model IDs. |
+| `GEMINI_API_KEY` | `doctor`, `screen`, `ingest`, `query`, and `mine` | Sign in at <https://aistudio.google.com/apikey>, create a key, and set `GEMINI_API_KEY=<key>` in the project `.env`. Verify offline with `litmine doctor`, or with `litmine doctor --check-gemini` after telling the user it sends two small billable requests; do not change the two pinned model IDs. Free-tier keys have small per-minute quotas and Google may use their inputs to improve its products, so recommend a paid-tier key for unpublished or licensed material. |
 | `OPENALEX_API_KEY` | Any plan whose `sources` contains `openalex`, or an OpenAlex-only lookup | Create an OpenAlex account, copy the key from <https://openalex.org/settings/api>, and set `OPENALEX_API_KEY=<key>` in the project `.env`. If the user declines, ask before removing `openalex` from `sources`. |
 | `CONTACT_EMAIL` | Crossref discovery or DOI resolution | Set `CONTACT_EMAIL=<address>` in the project `.env` for Crossref polite-pool requests. This is an email address, not a token. |
 | `QDRANT_API_KEY` | Bundled local Qdrant and all `ingest` or `query` operations | No vendor token is issued for the bundled self-hosted service. Have the user generate a different strong secret for each paper, for example with `openssl rand -hex 32`, and set `QDRANT_API_KEY=<secret>` in the project `.env`; that paper's Compose project and `litmine` read the same value. For Qdrant Cloud, direct the user to the cluster’s Database API Keys page instead. |
@@ -114,7 +114,7 @@ and never scrape a ScienceDirect paywall or reuse browser cookies as API authent
 
 Before enabling `include_paywalled`, tell the user that automatic paywall access remains forbidden.
 Require confirmation that they will use lawful personal or institutional access and that their
-terms permit local preservation and sending page text/images to the configured NVIDIA service.
+terms permit local preservation and sending page text/images to the configured Gemini API.
 If external processing is not permitted, do not ingest that PDF with this runtime.
 
 Never add Chrome DevTools MCP or its Node/npm prerequisites to this repository. If the optional

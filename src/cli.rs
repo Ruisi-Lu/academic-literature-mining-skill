@@ -8,6 +8,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::Settings;
 use crate::domain::ResearchPlan;
+use crate::gemini::GeminiClient;
 use crate::pipeline;
 use crate::qdrant::QdrantClient;
 use crate::state::{CatalogFilters, State};
@@ -30,12 +31,15 @@ enum Command {
         #[arg(long, default_value = "corpus")]
         workspace: PathBuf,
     },
-    /// Validate model configuration and optionally prepare PDFium or check Qdrant.
+    /// Validate model configuration and optionally prepare PDFium, check Qdrant, or call Gemini.
     Doctor {
         #[arg(long)]
         prepare_pdfium: bool,
         #[arg(long)]
         check_qdrant: bool,
+        /// Make one live embedding and one decision to verify the key, models, and vector size.
+        #[arg(long)]
+        check_gemini: bool,
     },
     /// Discover candidates through configured scholarly metadata sources.
     Discover {
@@ -51,7 +55,7 @@ enum Command {
         #[arg(long, default_value = "corpus")]
         workspace: PathBuf,
     },
-    /// Apply hard academic-value gates and Nemotron relevance reranking.
+    /// Apply hard academic-value gates and Gemini Decision relevance scoring.
     Screen {
         #[arg(long, default_value = "corpus")]
         workspace: PathBuf,
@@ -71,7 +75,7 @@ enum Command {
         #[arg(long)]
         refresh_existing: bool,
     },
-    /// Embed text-image PDF pages with Nemotron Embed VL and write them to Qdrant.
+    /// Embed text-image PDF pages with Gemini Embedding 2 and write them to Qdrant.
     Ingest {
         #[arg(long, default_value = "corpus")]
         workspace: PathBuf,
@@ -161,8 +165,9 @@ pub async fn run() -> Result<()> {
         Command::Doctor {
             prepare_pdfium,
             check_qdrant,
+            check_gemini,
         } => {
-            settings.require_nvidia()?;
+            settings.require_gemini()?;
             if prepare_pdfium {
                 let path = ensure_pdfium_library(None)?;
                 eprintln!("PDFium ready at {}", path.display());
@@ -170,13 +175,18 @@ pub async fn run() -> Result<()> {
             if check_qdrant {
                 QdrantClient::new(&settings)?.health().await?;
             }
+            if check_gemini {
+                GeminiClient::new(&settings)?.health().await?;
+            }
             json!({
-                "nvidia_models": {
+                "gemini_models": {
                     "embed": settings.embed_model,
-                    "rerank": settings.rerank_model
+                    "decision": settings.decision_model
                 },
+                "vector_size": settings.vector_size,
                 "pdfium_cached": is_pdfium_cached(),
-                "qdrant_checked": check_qdrant
+                "qdrant_checked": check_qdrant,
+                "gemini_checked": check_gemini
             })
         }
         Command::Discover {

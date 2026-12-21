@@ -82,7 +82,7 @@ deleted even though vectors can be regenerated from the preserved workspace.
 
 For a pre-isolation workspace, stop its old runtime, obtain authorization before moving or copying
 research data, and place it under one chosen `projects/<slug>/`. Copy the new `.env.example`, carry
-secret values without displaying them, set `QDRANT_COLLECTION=academic_literature_v2`, and run
+secret values without displaying them, set `QDRANT_COLLECTION=academic_literature_v3`, and run
 `litmine init --workspace <workspace>` once. The migration assigns `corpus_id` and queues legacy
 indexed pages for re-ingestion. Run `ingest`, `audit`, and `status` before using the corpus. Keep the
 old Qdrant volume until the user verifies the migrated corpus and separately authorizes removal.

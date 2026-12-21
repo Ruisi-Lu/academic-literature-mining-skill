@@ -2,17 +2,20 @@ use std::env;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use url::Url;
 
-pub const EMBED_MODEL: &str = "nvidia/llama-nemotron-embed-vl-1b-v2";
-pub const RERANK_MODEL: &str = "nvidia/llama-nemotron-rerank-vl-1b-v2";
+pub const EMBED_MODEL: &str = "gemini-embedding-2";
+pub const DECISION_MODEL: &str = "gemini-decision-2";
+/// Output sizes Google recommends for Gemini Embedding 2; smaller sizes are renormalized.
+pub const SUPPORTED_VECTOR_SIZES: [usize; 3] = [768, 1536, 3072];
+const DECISION_MEDIA_RESOLUTIONS: [&str; 3] = ["low", "medium", "high"];
 
 #[derive(Clone, Debug)]
 pub struct Settings {
-    pub nvidia_api_key: String,
+    pub gemini_api_key: String,
     pub embed_model: String,
-    pub rerank_model: String,
-    pub embed_url: String,
-    pub rerank_url: String,
+    pub decision_model: String,
+    pub gemini_api_base_url: String,
     pub openalex_api_key: String,
     pub semantic_scholar_api_key: String,
     pub elsevier_api_key: String,
@@ -24,7 +27,8 @@ pub struct Settings {
     pub timeout_seconds: u64,
     pub download_workers: usize,
     pub embed_batch_size: usize,
-    pub rerank_batch_size: usize,
+    pub decision_concurrency: usize,
+    pub decision_media_resolution: String,
     pub max_pdf_bytes: u64,
     pub render_dpi: u16,
     pub jpeg_quality: u8,
@@ -42,17 +46,15 @@ impl Settings {
             .checked_mul(1024 * 1024)
             .context("MAX_PDF_MIB is too large")?;
         let settings = Self {
-            nvidia_api_key: variable("NVIDIA_API_KEY", ""),
-            embed_model: variable("NEMOTRON_EMBED_MODEL_ID", EMBED_MODEL),
-            rerank_model: variable("NEMOTRON_RERANK_MODEL_ID", RERANK_MODEL),
-            embed_url: variable(
-                "NVIDIA_EMBED_URL",
-                "https://integrate.api.nvidia.com/v1/embeddings",
-            ),
-            rerank_url: variable(
-                "NVIDIA_RERANK_URL",
-                "https://ai.api.nvidia.com/v1/retrieval/nvidia/llama-nemotron-rerank-vl-1b-v2/reranking",
-            ),
+            gemini_api_key: variable("GEMINI_API_KEY", ""),
+            embed_model: variable("GEMINI_EMBED_MODEL_ID", EMBED_MODEL),
+            decision_model: variable("GEMINI_DECISION_MODEL_ID", DECISION_MODEL),
+            gemini_api_base_url: variable(
+                "GEMINI_API_BASE_URL",
+                "https://generativelanguage.googleapis.com/v1beta",
+            )
+            .trim_end_matches('/')
+            .to_owned(),
             openalex_api_key: variable("OPENALEX_API_KEY", ""),
             semantic_scholar_api_key: variable("SEMANTIC_SCHOLAR_API_KEY", ""),
             elsevier_api_key: variable("ELSEVIER_API_KEY", ""),
@@ -61,12 +63,14 @@ impl Settings {
                 .trim_end_matches('/')
                 .to_owned(),
             qdrant_api_key: variable("QDRANT_API_KEY", ""),
-            qdrant_collection: variable("QDRANT_COLLECTION", "academic_literature_v2"),
-            vector_size: numeric("QDRANT_VECTOR_SIZE", 2048)?,
+            qdrant_collection: variable("QDRANT_COLLECTION", "academic_literature_v3"),
+            vector_size: numeric("QDRANT_VECTOR_SIZE", 3072)?,
             timeout_seconds: numeric("HTTP_TIMEOUT_SECONDS", 60)?,
             download_workers: numeric("DOWNLOAD_WORKERS", 4)?,
-            embed_batch_size: numeric("NVIDIA_EMBED_BATCH_SIZE", 4)?,
-            rerank_batch_size: numeric("NVIDIA_RERANK_BATCH_SIZE", 32)?,
+            embed_batch_size: numeric("GEMINI_EMBED_BATCH_SIZE", 6)?,
+            decision_concurrency: numeric("GEMINI_DECISION_CONCURRENCY", 8)?,
+            decision_media_resolution: variable("GEMINI_DECISION_MEDIA_RESOLUTION", "medium")
+                .to_lowercase(),
             max_pdf_bytes,
             render_dpi: numeric("PDF_RENDER_DPI", 144)?,
             jpeg_quality: numeric("PDF_JPEG_QUALITY", 85)?,
@@ -75,19 +79,28 @@ impl Settings {
         Ok(settings)
     }
 
-    pub fn require_nvidia(&self) -> Result<()> {
-        if placeholder(&self.nvidia_api_key) {
+    pub fn require_gemini(&self) -> Result<()> {
+        if placeholder(&self.gemini_api_key) {
             bail!(
-                "NVIDIA_API_KEY is missing: sign in at https://build.nvidia.com/settings/api-keys, generate a key, and set NVIDIA_API_KEY=<key> in the skill-root .env (or --env-file); never paste the key into chat or commit it"
+                "GEMINI_API_KEY is missing: sign in at https://aistudio.google.com/apikey, create a key, and set GEMINI_API_KEY=<key> in the skill-root .env (or --env-file); never paste the key into chat or commit it. NVIDIA_API_KEY and the NEMOTRON_* settings are no longer read"
             );
         }
         if self.embed_model != EMBED_MODEL {
-            bail!("NEMOTRON_EMBED_MODEL_ID must be {EMBED_MODEL}");
+            bail!("GEMINI_EMBED_MODEL_ID must be {EMBED_MODEL}");
         }
-        if self.rerank_model != RERANK_MODEL {
-            bail!("NEMOTRON_RERANK_MODEL_ID must be {RERANK_MODEL}");
+        if self.decision_model != DECISION_MODEL {
+            bail!("GEMINI_DECISION_MODEL_ID must be {DECISION_MODEL}");
         }
         Ok(())
+    }
+
+    /// Identifies the embedding space and collection that indexed pages belong to. Pages indexed
+    /// under a different signature must be embedded again before they can be queried.
+    pub fn index_signature(&self) -> String {
+        format!(
+            "{}|{}|{}",
+            self.embed_model, self.vector_size, self.qdrant_collection
+        )
     }
 
     pub fn require_qdrant(&self) -> Result<()> {
@@ -126,20 +139,28 @@ impl Settings {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.vector_size != 2048 {
-            bail!("QDRANT_VECTOR_SIZE must be 2048 for the configured float embedding output");
+        if !SUPPORTED_VECTOR_SIZES.contains(&self.vector_size) {
+            bail!(
+                "QDRANT_VECTOR_SIZE must be 768, 1536, or 3072 for {EMBED_MODEL} (found {}; 2048 belonged to the retired Nemotron index and needs a new collection such as academic_literature_v3)",
+                self.vector_size
+            );
         }
+        validate_api_base_url(&self.gemini_api_base_url)?;
         if self.timeout_seconds == 0 {
             bail!("HTTP_TIMEOUT_SECONDS must be positive");
         }
         if self.download_workers == 0 {
             bail!("DOWNLOAD_WORKERS must be positive");
         }
-        if self.embed_batch_size == 0 {
-            bail!("NVIDIA_EMBED_BATCH_SIZE must be positive");
+        // Gemini Embedding 2 documents a limit of six images per request, and every page carries one.
+        if !(1..=6).contains(&self.embed_batch_size) {
+            bail!("GEMINI_EMBED_BATCH_SIZE must be between 1 and 6");
         }
-        if self.rerank_batch_size == 0 || self.rerank_batch_size > 1000 {
-            bail!("NVIDIA_RERANK_BATCH_SIZE must be between 1 and 1000");
+        if !(1..=64).contains(&self.decision_concurrency) {
+            bail!("GEMINI_DECISION_CONCURRENCY must be between 1 and 64");
+        }
+        if !DECISION_MEDIA_RESOLUTIONS.contains(&self.decision_media_resolution.as_str()) {
+            bail!("GEMINI_DECISION_MEDIA_RESOLUTION must be low, medium, or high");
         }
         if self.max_pdf_bytes == 0 {
             bail!("MAX_PDF_MIB must be positive");
@@ -174,4 +195,29 @@ where
 
 fn placeholder(value: &str) -> bool {
     value.is_empty() || value.to_lowercase().contains("replace")
+}
+
+/// The API key is sent to this host on every request, so only HTTPS (or a loopback test server)
+/// is acceptable.
+fn validate_api_base_url(value: &str) -> Result<()> {
+    let url = Url::parse(value).context("GEMINI_API_BASE_URL must be an absolute URL")?;
+    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if url.scheme() == "https" || (url.scheme() == "http" && loopback) {
+        return Ok(());
+    }
+    bail!("GEMINI_API_BASE_URL must use https (http is accepted only for a loopback host)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_keys_are_only_sent_over_https_or_to_loopback() {
+        assert!(validate_api_base_url("https://generativelanguage.googleapis.com/v1beta").is_ok());
+        assert!(validate_api_base_url("http://127.0.0.1:8080/v1beta").is_ok());
+        assert!(validate_api_base_url("http://localhost:8080/v1beta").is_ok());
+        assert!(validate_api_base_url("http://example.org/v1beta").is_err());
+        assert!(validate_api_base_url("generativelanguage.googleapis.com").is_err());
+    }
 }

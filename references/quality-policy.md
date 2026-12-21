@@ -42,7 +42,9 @@ Reject a work when any of these conditions applies:
   plan;
 - no independently authorized open-access PDF is available and the research plan did not
   explicitly enable the manual paywalled-PDF workflow;
-- its Nemotron relevance score is below the research plan threshold.
+- its Gemini Decision relevance score is below the research plan threshold;
+- the Gemini input safety filter refused to evaluate its screening passage (the refusal code is
+  stored as the rejection reason).
 
 Never override a retraction because citation counts or model relevance are high.
 
@@ -88,13 +90,17 @@ with truth, methodological validity, journal impact factor, or peer-review statu
 
 ## Relevance and final priority
 
-Rerank title, venue, type, year, and the abstract when available against the research question and
+Score title, venue, type, year, and the abstract when available against the research question and
 explicit inclusion and exclusion criteria using:
 
-`nvidia/llama-nemotron-rerank-vl-1b-v2`
+`gemini-decision-2`
 
-Preserve both the raw reranker logit and its sigmoid-normalized score. Treat these values primarily
-as ranking signals; the sigmoid score is not a calibrated probability. Calculate:
+Ask one `score` question per record with a four-level rubric (not relevant, marginal, relevant,
+highly relevant). Send the record as the request input and keep the research question and criteria
+in the question instructions, so text inside a record cannot rewrite the rubric. Relevance is the
+probability-weighted expected level divided by three; preserve it together with the confidence the
+model reports. Score each record in its own request so the value never depends on which other
+records share a run. Treat these values primarily as ranking signals. Calculate:
 
 `priority = 0.55 × relevance + 0.45 × (quality / 100)`
 
@@ -103,7 +109,7 @@ without applying an uncalibrated absolute relevance gate. Use a nonzero relevanc
 after calibrating it on labeled positives, hard negatives, and random negatives for the exact model
 and screening-query formulation. Select only the highest-priority `target_papers`; retain rejected
 records and reasons for auditability. When screening selects zero papers, report the number
-reranked plus the minimum, mean, and maximum sigmoid scores and give an actionable calibration
+scored plus the minimum, mean, and maximum relevance scores and give an actionable calibration
 warning.
 
 ## Bias controls
