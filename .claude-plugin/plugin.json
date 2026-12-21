@@ -1,7 +1,7 @@
 {
   "name": "academic-literature-mining",
   "displayName": "Academic Literature Mining",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Mine, screen, preserve, index and query citation-safe scholarly literature: budget search workers, the Rust litmine CLI, Gemini Embedding 2 and Gemini Decision 2, Qdrant retrieval, and one isolated corpus per paper. Needs Docker with Docker Compose (or a Rust toolchain) and a Gemini API key.",
   "author": {
     "name": "Ruisi Lu",
