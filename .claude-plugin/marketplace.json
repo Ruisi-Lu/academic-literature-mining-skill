@@ -1,0 +1,15 @@
+{
+  "name": "academic-literature-mining-skill",
+  "description": "Academic literature mining for Claude Code.",
+  "owner": {
+    "name": "Ruisi Lu",
+    "url": "https://github.com/Ruisi-Lu"
+  },
+  "plugins": [
+    {
+      "name": "academic-literature-mining",
+      "source": "./",
+      "description": "Mine, screen, preserve, index and query citation-safe scholarly literature with the litmine CLI, a budget search subagent, Gemini models and one isolated Qdrant corpus per paper."
+    }
+  ]
+}

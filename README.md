@@ -149,8 +149,24 @@ For native mode, run `cargo build --release --locked`, then follow
 
 Read [INSTALL.MD](INSTALL.MD) when installing this project as an agent skill.
 
-The repository intentionally provides a portable contract rather than inventing a
-runtime-specific subagent manifest:
+### Claude Code plugin
+
+Claude Code can install the repository as a plugin, which provides the skill and a
+native `academic-search-worker` subagent:
+
+```text
+/plugin install academic-literature-mining --marketplace Ruisi-Lu/academic-literature-mining-skill
+```
+
+A plugin directory is replaced on every update, so paper workspaces live in a
+directory you choose (`LITMINE_PROJECTS_DIR`) instead of `projects/` inside the
+checkout, and the plugin runs the prebuilt image. See
+[`references/project-isolation.md`](references/project-isolation.md).
+
+### Other agent runtimes
+
+For every other runtime, the repository provides a portable contract rather than
+inventing a runtime-specific subagent manifest:
 
 - `assets/subagent-manifest.example.json`
 - `assets/subagent-task.schema.json`

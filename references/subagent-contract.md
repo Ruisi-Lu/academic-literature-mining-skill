@@ -20,6 +20,16 @@ The coordinator must:
    user-supplied PDF through the explicit manual handoff when the research plan opted in;
 8. export and audit citations.
 
+## Claude Code plugin worker
+
+The plugin ships this role as `academic-literature-mining:academic-search-worker`
+(`agents/academic-search-worker.md`): a budget model with web search and fetch only. Because it
+cannot read or write files, the coordinator passes the task and the result schema in the prompt,
+omits `result_path`, and writes the returned NDJSON to the corpus inbox itself.
+
+The agent's prompt repeats `assets/search-subagent-prompt.md`, and `tests/packaging.rs` fails when
+the two diverge. Edit the asset first, then copy the change into the agent file.
+
 ## Task partitioning
 
 Keep a worker task bounded to one query, one source set, and preferably one date range. Use stable

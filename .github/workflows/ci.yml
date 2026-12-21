@@ -39,7 +39,7 @@ jobs:
 
       - name: Validate JSON assets
         run: |
-          for file in assets/*.json; do
+          for file in assets/*.json .claude-plugin/*.json; do
             jq empty "$file"
           done
 
@@ -48,6 +48,21 @@ jobs:
           LITMINE_PROJECT=ci-validation \
             QDRANT_API_KEY=ci-validation-secret \
             docker compose --profile cli config --quiet
+
+      - name: Validate the relocatable projects directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Prints the host directory Compose would mount as the paper workspace.
+          workspace_source() {
+            LITMINE_PROJECT=ci-validation \
+              QDRANT_API_KEY=ci-validation-secret \
+              LITMINE_PROJECTS_DIR="$1" \
+              docker compose --profile cli config --format json \
+              | jq -r '.services.litmine.volumes[] | select(.target == "/workspace") | .source'
+          }
+          test "$(workspace_source "")" = "$PWD/projects/ci-validation"
+          test "$(workspace_source /srv/litmine-projects)" = "/srv/litmine-projects/ci-validation"
 
   container:
     name: Container build (${{ matrix.platform }})

@@ -8,6 +8,7 @@ not authorize a tag, push, package-visibility change, or GitHub Release.
 Keep these values identical before tagging:
 
 - `[package].version` in `Cargo.toml` and the root package entry in `Cargo.lock`;
+- `version` in `.claude-plugin/plugin.json`;
 - `LITMINE_VERSION` in `.env.example`;
 - the fallback `LITMINE_VERSION` in `docker-compose.yml`.
 
@@ -20,7 +21,8 @@ move or reuse a published tag; release a new patch version instead.
 
 Pushing `vX.Y.Z` starts `.github/workflows/release.yml`. It:
 
-1. requires the tag, Cargo package, environment example, and Compose fallback versions to match;
+1. requires the tag, Cargo package, plugin manifest, environment example, and Compose fallback
+   versions to match;
 2. runs formatting, Clippy, tests, the release build, and JSON validation;
 3. builds Linux `amd64` and `arm64` images with the binary and PDFium cache;
 4. publishes exact, minor, and—only for a stable tag—`latest` OCI tags to
@@ -31,6 +33,19 @@ Pushing `vX.Y.Z` starts `.github/workflows/release.yml`. It:
 The workflow uses the repository-scoped `GITHUB_TOKEN`; do not add Gemini, Qdrant, scholarly API,
 browser, or publisher credentials. GitHub's official container publishing guide is
 <https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images>.
+
+## Claude Code plugin delivery
+
+Claude Code delivers a plugin update only when `version` in `.claude-plugin/plugin.json` changes,
+so the version bump is also what releases the skill text and subagent to plugin users. A
+marketplace that tracks this repository's default branch serves that branch to new installs
+immediately. Merge the version bump and push the tag together, so the published image exists when
+the new version becomes installable; until then the skill's release check sends users to a Git
+checkout and native build. An organization marketplace that lists this repository may need its own
+commit to pick the new version up.
+
+Run `claude plugin validate .` before tagging when the plugin manifest, the marketplace manifest,
+`SKILL.md` frontmatter, or `agents/` changed.
 
 ## First-package manual check
 

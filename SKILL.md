@@ -1,6 +1,6 @@
 ---
 name: academic-literature-mining
-description: Mine, screen, acquire, preserve, multimodally index, and query academically valuable scholarly literature with a Rust CLI, budget-model search subagents, Gemini Embedding 2 and Gemini Decision 2 models, Qdrant vector retrieval, SQLite relational state, and isolated per-paper Compose projects. Includes explicit missing-token onboarding, opt-in ScienceDirect abstract enrichment, opt-in paywalled-journal search with a resumable user-download handoff, and optional DOI-by-DOI Google Scholar library access through an authorized Chrome DevTools MCP session. Use when Codex must build or update one or more citation-complete research corpora without cross-paper data leakage, conduct agent-assisted literature discovery, guide scholarly API or browser setup, preserve authorized or explicitly user-supplied PDFs and authoritative citation metadata, import subagent search results, retrieve or inspect evidence without scanning archive JSON, export CSL JSON/BibTeX/RIS, or audit sources before writing a paper.
+description: Mine, screen, acquire, preserve, multimodally index, and query academically valuable scholarly literature with a Rust CLI, budget-model search subagents, Gemini Embedding 2 and Gemini Decision 2 models, Qdrant vector retrieval, SQLite relational state, and isolated per-paper Compose projects. Includes explicit missing-token onboarding, opt-in ScienceDirect abstract enrichment, opt-in paywalled-journal search with a resumable user-download handoff, and optional DOI-by-DOI Google Scholar library access through an authorized Chrome DevTools MCP session. Use to build or update one or more citation-complete research corpora without cross-paper data leakage, conduct agent-assisted literature discovery, guide scholarly API or browser setup, preserve authorized or explicitly user-supplied PDFs and authoritative citation metadata, import subagent search results, retrieve or inspect evidence without scanning archive JSON, export CSL JSON/BibTeX/RIS, or audit sources before writing a paper.
 ---
 
 # Academic Literature Mining
@@ -15,10 +15,15 @@ safely.
 - Use the Rust `litmine` CLI for the complete runtime. Keep PDF preparation in
   Rust and PDFium; the CLI may be a release-pinned prebuilt image or a native
   build. Do not add OCR or an external PDF-to-text service.
-- Keep an installed skill as a complete, non-shallow Git checkout of the canonical
-  repository. Never replace it with a source archive. Pair a checkout with only
-  the exact published container release declared by its `Cargo.toml`; never infer
-  compatibility from `latest`.
+- Keep an installed skill either as a complete, non-shallow Git checkout of the
+  canonical repository or as a managed install delivered by the host runtime's
+  plugin system, such as the Claude Code plugin. Never replace it with a manually
+  downloaded source archive. Pair an install with only the exact published
+  container release declared by its `Cargo.toml`; never infer compatibility from
+  `latest`.
+- Never write research data inside a managed install: its directory is replaced
+  on every update. Follow "Locate the skill root and the projects directory"
+  before creating or opening a corpus.
 - Treat every unrelated paper as a separate corpus boundary. Follow
   [references/project-isolation.md](references/project-isolation.md): use a new
   `projects/<slug>/` workspace and Compose project with its own Qdrant volume.
@@ -72,6 +77,40 @@ safely.
 - Treat retrieval output as evidence candidates. Re-open the original PDF before
   quoting or making a claim in a manuscript.
 
+## Locate the skill root and the projects directory
+
+The skill root is the directory that contains this `SKILL.md`. It holds
+`docker-compose.yml`, `.env.example`, and `assets/`. The projects directory holds
+one `<slug>/` workspace per paper. Decide which install kind applies before any
+other step:
+
+- **Git checkout** (the skill root has a `.git` directory): the projects
+  directory is `projects/` inside the skill root. Every command in this skill and
+  its references is written for this case and runs from the skill root.
+- **Managed install** (no `.git` directory; in Claude Code the skill is listed as
+  `academic-literature-mining:academic-literature-mining` and lives under the
+  plugins directory): the runtime replaces the skill root on update, so treat it
+  as read-only. Ask the user for an absolute projects directory outside the skill
+  root, suggest `~/literature-mining/projects` when they have no preference, and
+  reuse the one they already have instead of creating a second. If it is inside a
+  Git repository, confirm that the repository ignores it, because it will hold
+  secrets and PDFs.
+
+For a managed install, apply these substitutions to every command:
+
+1. Read `.env.example`, `assets/`, and `docker-compose.yml` from the skill root
+   by absolute path.
+2. Replace `projects/<slug>` with `<projects directory>/<slug>`.
+3. Set `LITMINE_PROJECTS_DIR=<absolute projects directory>` in every paper's
+   `.env` and add `-f "<skill root>/docker-compose.yml"` to every
+   `docker compose` call. Compose then mounts that paper's workspace from the
+   projects directory instead of the skill root.
+4. Use the prebuilt image. A native Rust build writes `target/` and the PDFium
+   cache into the skill root, so it needs a Git checkout.
+
+[references/project-isolation.md](references/project-isolation.md) lists the
+complete managed-install commands.
+
 ## Install the skill
 
 Read [references/user-interaction.md](references/user-interaction.md) before any
@@ -88,13 +127,14 @@ creating or starting any corpus.
 
 Ask whether to use the prebuilt Docker image or a native Rust build. When Docker
 Compose is available, recommend the image to avoid a host Rust compile and PDFium
-download. Read package version `X.Y.Z` from the checked-out `Cargo.toml`, verify
-that the complete clone contains tag `vX.Y.Z` and that the corresponding GitHub
-Release is published, set `LITMINE_VERSION=X.Y.Z`, and pull only
+download. Read package version `X.Y.Z` from the skill root's `Cargo.toml`, verify
+that the corresponding GitHub Release `vX.Y.Z` is published and, in a Git
+checkout, that the complete clone contains that tag, set `LITMINE_VERSION=X.Y.Z`,
+and pull only
 `ghcr.io/ruisi-lu/academic-literature-mining-skill:X.Y.Z`. Verify both
 `litmine --version` and the image's `org.opencontainers.image.version` label. If
-any check fails, explain it and use the native build; never fall back to an
-unverified or `latest` image. If Docker itself is absent, provide the official
+any check fails, explain it and use the native build, which needs a Git checkout;
+never fall back to an unverified or `latest` image. If Docker itself is absent, provide the official
 installation path and obtain authorization before changing the host.
 
 Before copying or editing configuration, check only whether required values are
@@ -174,8 +214,17 @@ installing agent `assets/subagent-manifest.example.json`,
 `assets/subagent-task.schema.json`, `assets/subagent-result.schema.json`, and
 `assets/search-subagent-prompt.md`.
 
-Translate the portable manifest into the host agent runtime's native manifest.
-Do not invent a native filename or schema. Keep the following boundary:
+In Claude Code with this skill installed as a plugin, the native worker already
+exists: dispatch `academic-literature-mining:academic-search-worker` once per
+shard, with the task JSON and the full text of
+`assets/subagent-result.schema.json` in the prompt. It has web search and fetch
+only, so omit `result_path`, write the returned lines to the corpus
+`inbox/candidates.ndjson` yourself, and treat a reply that starts with `ERROR:`
+or contains a non-JSON line as a failed shard. Do not create another manifest.
+
+In any other runtime, translate the portable manifest into the host agent
+runtime's native manifest. Do not invent a native filename or schema. Keep the
+following boundary in every runtime:
 
 1. The coordinator shards source/query/page tasks.
 2. Budget workers search scholarly systems and return strict NDJSON candidates.

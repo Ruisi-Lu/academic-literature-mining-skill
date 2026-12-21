@@ -14,7 +14,9 @@ services:
     working_dir: /workspace
     volumes:
       - type: bind
-        source: "./projects/${LITMINE_PROJECT:?Set LITMINE_PROJECT before starting this corpus}"
+        # LITMINE_PROJECTS_DIR is an absolute directory outside the skill for a managed install
+        # (for example a Claude Code plugin), whose own directory is replaced on every update.
+        source: "${LITMINE_PROJECTS_DIR:-./projects}/${LITMINE_PROJECT:?Set LITMINE_PROJECT before starting this corpus}"
         target: /workspace
         bind:
           create_host_path: false

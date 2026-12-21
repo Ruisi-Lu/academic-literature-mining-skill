@@ -12,6 +12,25 @@ Use this repository as the only canonical installation source:
 https://github.com/Ruisi-Lu/academic-literature-mining-skill
 ```
 
+### Claude Code plugin
+
+Claude Code installs this repository as a plugin. It is the one supported install that is not a
+Git checkout. Install it from this repository's own marketplace, or from an organization
+marketplace that lists it:
+
+```text
+/plugin install academic-literature-mining --marketplace Ruisi-Lu/academic-literature-mining-skill
+```
+
+The plugin provides the skill and the `academic-literature-mining:academic-search-worker`
+subagent, so skip sections 2 and 3. Claude Code replaces the plugin directory on every update:
+never create `projects/`, `.env`, `target/`, or a PDFium cache inside it. Follow "Locate the skill
+root and the projects directory" in `SKILL.md`, keep every paper under the user's chosen
+`LITMINE_PROJECTS_DIR`, and use the prebuilt image. The rest of this section applies to Git
+checkouts.
+
+### Git checkout
+
 Do not assume that the repository is already present, and do not invent a skill-installation
 directory. Read the host agent runtime's authoritative documentation or configuration first and
 determine:
@@ -136,6 +155,10 @@ cp assets/research-plan.example.json "projects/$PROJECT_SLUG/research-plan.json"
 Replace `paper-a` before running these commands. Set `LITMINE_PROJECT` in the new `.env` to the
 exact same slug. Never copy another paper's workspace to initialize this one.
 
+For a managed install, use the managed-install commands in
+[`references/project-isolation.md`](references/project-isolation.md) instead: the workspace lives
+under `LITMINE_PROJECTS_DIR`, never under the skill root.
+
 ### Prebuilt release image
 
 Never guess an image tag and never substitute `latest`. Read the package version `X.Y.Z` from the
@@ -163,14 +186,17 @@ docker image inspect \
 ```
 
 Replace `X.Y.Z` before running commands; do not enter placeholders literally. The reported binary
-and OCI label must both match. The release workflow publishes Linux `amd64` and `arm64` images. If
+and OCI label must both match. A managed install has no Git history: skip the two `git` commands,
+verify the published release at the URL above (for example with
+`gh release view vX.Y.Z --repo Ruisi-Lu/academic-literature-mining-skill`), and still require the
+binary version and OCI label to match. The release workflow publishes Linux `amd64` and `arm64` images. If
 the release, tag, architecture, or public image is unavailable, report the exact failed check and
 use the native mode instead of silently pulling another tag. A registry login is appropriate only
 for a user who is legitimately authorized to access a private package.
 
 ### Native release build
 
-From the skill directory:
+Native mode needs a Git checkout; never build inside a managed install. From the skill directory:
 
 ```bash
 rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
@@ -291,7 +317,8 @@ present the links and paths to the user and pause. After the file is placed, rer
 validate, hash, and register it, then continue with `render`, `ingest`, `audit`, and `export`.
 Never automate restricted access or receive publisher credentials. Container handoffs report a
 path below `/workspace`; its host equivalent is the same relative path below
-`INSTALL_DIR/projects/<slug>/`, which is bind-mounted read-write. SQLite lives at
+`INSTALL_DIR/projects/<slug>/` (or `LITMINE_PROJECTS_DIR/<slug>/` for a managed install), which is
+bind-mounted read-write. SQLite lives at
 `projects/<slug>/state.sqlite3`; it is embedded workspace state and does not need a Compose
 service.
 
@@ -335,3 +362,7 @@ For every later upgrade, require a clean worktree, fetch complete history and ta
 `git pull --ff-only`. Then reread the new `Cargo.toml` version, verify its matching published
 `vX.Y.Z` release, update `LITMINE_VERSION` in `projects/<slug>/.env`, and pull that exact image.
 Never update the container independently of its complete Git checkout.
+
+For a managed install, update through the runtime's plugin manager instead (in Claude Code,
+`claude plugin update` or the organization's plugin sync), start a new session, and then apply the
+same version steps. Workspaces under `LITMINE_PROJECTS_DIR` are not touched by the update.

@@ -32,7 +32,9 @@ jobs:
             | jq -r '.packages[] | select(.name == "academic-literature-mining") | .version')"
           environment_version="$(sed -n 's/^LITMINE_VERSION=//p' .env.example)"
           compose_version="$(sed -n 's/.*LITMINE_VERSION:-\([^}]*\)}.*/\1/p' docker-compose.yml)"
+          plugin_version="$(jq -r '.version' .claude-plugin/plugin.json)"
           test "$GITHUB_REF_NAME" = "v${package_version}"
+          test "$plugin_version" = "$package_version"
           test "$environment_version" = "$package_version"
           test "$compose_version" = "$package_version"
           printf 'version=%s\n' "$package_version" >> "$GITHUB_OUTPUT"
@@ -46,7 +48,7 @@ jobs:
 
       - name: Validate JSON assets
         run: |
-          for file in assets/*.json; do
+          for file in assets/*.json .claude-plugin/*.json; do
             jq empty "$file"
           done
 
